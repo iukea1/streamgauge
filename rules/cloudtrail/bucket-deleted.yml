@@ -1,0 +1,17 @@
+title: S3 bucket deleted
+id: 0f7c1f86-2a0a-4bb4-8c3f-6b1e2f0d9c52
+status: test
+description: Someone deleted an S3 bucket, and the call worked.
+level: high
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  call:
+    eventSource: s3.amazonaws.com
+    eventName: DeleteBucket
+  worked:
+    errorCode: null
+  condition: call and worked
+falsepositives:
+  - Planned clean-up of old environments

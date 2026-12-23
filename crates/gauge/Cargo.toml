@@ -1,0 +1,32 @@
+[package]
+name = "streamgauge"
+description = "Security detections that say when they could not see."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "gauge"
+
+[[bin]]
+name = "gauge"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+flate2.workspace = true
+futures.workspace = true
+hex.workspace = true
+judge.workspace = true
+object_store.workspace = true
+serde.workspace = true
+serde-saphyr.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

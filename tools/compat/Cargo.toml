@@ -1,0 +1,15 @@
+[package]
+name = "compat"
+description = "Compares the judge with sigma-rust, a Sigma engine by other authors, on public rules."
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+judge = { package = "streamgauge-judge", path = "../../crates/judge" }
+regex = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+sigma-rust = "0.7"
+
+[workspace]

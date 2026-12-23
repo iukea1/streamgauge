@@ -1,0 +1,23 @@
+title: Secret scanner tested an AWS key
+id: 5b0d7a0e-6f0b-4b58-9d0c-2f8f0c4b7a11
+status: test
+description: >
+  Tools that hunt for leaked secrets test a key by asking AWS who it belongs to. Seeing one means a
+  key has leaked, and that somebody other than its owner knows it works.
+references:
+  - https://github.com/trufflesecurity/trufflehog
+level: critical
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  call:
+    eventSource: sts.amazonaws.com
+    eventName: GetCallerIdentity
+  scanner:
+    userAgent|contains:
+      - trufflehog
+      - gitleaks
+  condition: call and scanner
+falsepositives:
+  - Your own secret scanning. Exclude its address, not its user agent.

@@ -1,0 +1,26 @@
+{
+  "awsAccountId": "111122223333",
+  "digestStartTime": "2015-08-17T14:01:31Z",
+  "digestEndTime": "2015-08-17T15:01:31Z",
+  "digestS3Bucket": "amzn-s3-demo-bucket",
+  "digestS3Object": "AWSLogs/111122223333/CloudTrail-Digest/us-east-2/2015/08/17/111122223333_CloudTrail-Digest_us-east-2_your-trail-name_us-east-2_20150817T150131Z.json.gz",
+  "digestPublicKeyFingerprint": "31e8b5433410dfb61a9dc45cc65b22ff",
+  "digestSignatureAlgorithm": "SHA256withRSA",
+  "newestEventTime": "2015-08-17T14:52:27Z",
+  "oldestEventTime": "2015-08-17T14:42:27Z",
+  "previousDigestS3Bucket": "amzn-s3-demo-bucket",
+  "previousDigestS3Object": "AWSLogs/111122223333/CloudTrail-Digest/us-east-2/2015/08/17/111122223333_CloudTrail-Digest_us-east-2_your-trail-name_us-east-2_20150817T140131Z.json.gz",
+  "previousDigestHashValue": "97fb791cf91ffc440d274f8190dbdd9aa09c34432aba82739df18b6d3c13df2d",
+  "previousDigestHashAlgorithm": "SHA-256",
+  "previousDigestSignature": "50887ccffad4c002b97caa37cc9dc626",
+  "logFiles": [
+    {
+      "s3Bucket": "amzn-s3-demo-bucket",
+      "s3Object": "AWSLogs/111122223333/CloudTrail/us-east-2/2015/08/17/111122223333_CloudTrail_us-east-2_20150817T1445Z_9nYN7gp2eWAJHIfT.json.gz",
+      "hashValue": "9bb6196fc6b84d6f075a56548feca262bd99ba3c2de41b618e5b6e22c1fc71f6",
+      "hashAlgorithm": "SHA-256",
+      "newestEventTime": "2015-08-17T14:52:27Z",
+      "oldestEventTime": "2015-08-17T14:42:27Z"
+    }
+  ]
+}

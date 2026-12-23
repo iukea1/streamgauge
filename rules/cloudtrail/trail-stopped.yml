@@ -1,0 +1,21 @@
+title: CloudTrail logging stopped or removed
+id: c1c5b8ab-7f0e-4f1f-8f7d-7d9a2a4be0b3
+status: test
+description: Turning off the trail is a common early step for an attacker who has admin rights.
+level: critical
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  call:
+    eventSource: cloudtrail.amazonaws.com
+    eventName:
+      - StopLogging
+      - DeleteTrail
+      - PutEventSelectors
+      - UpdateTrail
+  worked:
+    errorCode: null
+  condition: call and worked
+falsepositives:
+  - Changes to the trail by your platform team

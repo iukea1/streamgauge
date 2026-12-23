@@ -1,0 +1,505 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Streamgauge. Judges each CloudTrail file as it lands, records what it saw and what it could not
+  see in an append-only bucket, and raises an alarm for both.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: The worker's code }
+        Parameters: [CodeBucket, CodeKey]
+      - Label: { default: Your logs }
+        Parameters: [LogBucketName, LogKmsKeyArn]
+      - Label: { default: The ledger }
+        Parameters: [LedgerLockDays]
+      - Label: { default: Messages }
+        Parameters: [AlertEmail]
+      - Label: { default: Size }
+        Parameters: [Architecture, MemorySize, MaxConcurrency, LogRetentionDays]
+
+Parameters:
+  CodeBucket:
+    Type: String
+    Description: Bucket that holds the worker's zip file, in this Region.
+  CodeKey:
+    Type: String
+    Description: Key of the zip file. Use a new key for each build, or the stack will not notice a change.
+  LogBucketName:
+    Type: String
+    Default: ""
+    Description: >-
+      Bucket that CloudTrail already writes to, in this account and Region. Turn on its Amazon
+      EventBridge notifications first. Leave empty to create a new bucket and trail.
+    AllowedPattern: ^$|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$
+  LogKmsKeyArn:
+    Type: String
+    Default: ""
+    Description: KMS key that encrypts the existing log bucket, if there is one.
+    AllowedPattern: ^$|^arn:aws[a-z-]*:kms:.+:key/.+$
+  LedgerLockDays:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    MaxValue: 3650
+    Description: >-
+      Days for which nobody can delete a record without a special permission (S3 Object Lock,
+      governance mode). 0 means no lock. Decide before you create the stack: a lock cannot be
+      taken off a bucket later.
+  AlertEmail:
+    Type: String
+    Default: ""
+    Description: Address for alerts and alarms. AWS sends a message to confirm it first.
+    AllowedPattern: ^$|^[^@\s]+@[^@\s]+\.[^@\s]+$
+  Architecture:
+    Type: String
+    Default: arm64
+    AllowedValues: [arm64, x86_64]
+    Description: Must match the zip file.
+  MemorySize:
+    Type: Number
+    Default: 512
+    MinValue: 256
+    MaxValue: 3008
+    Description: Megabytes. A log file is held in memory while it is judged.
+  MaxConcurrency:
+    Type: Number
+    Default: 10
+    MinValue: 2
+    MaxValue: 1000
+    Description: Most workers to run at the same time.
+  LogRetentionDays:
+    Type: Number
+    Default: 30
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 180, 365]
+    Description: Days to keep the worker's own logs.
+
+Conditions:
+  CreateTrail: !Equals [!Ref LogBucketName, ""]
+  LogsUseKms: !Not [!Equals [!Ref LogKmsKeyArn, ""]]
+  LockLedger: !Not [!Equals [!Ref LedgerLockDays, 0]]
+  SendEmail: !Not [!Equals [!Ref AlertEmail, ""]]
+
+Resources:
+  # ---- The ledger: objects are created once, and never changed or deleted ------------------------
+  Ledger:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration: { Status: Enabled }
+      ObjectLockEnabled: !If [LockLedger, true, !Ref AWS::NoValue]
+      ObjectLockConfiguration: !If
+        - LockLedger
+        - ObjectLockEnabled: Enabled
+          Rule:
+            DefaultRetention: { Mode: GOVERNANCE, Days: !Ref LedgerLockDays }
+        - !Ref AWS::NoValue
+      # New objects below alerts/ are what sends messages.
+      NotificationConfiguration:
+        EventBridgeConfiguration: { EventBridgeEnabled: true }
+
+  LedgerPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Ledger
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: OnlyCreateNeverOverwrite
+            Effect: Deny
+            Principal: "*"
+            Action: s3:PutObject
+            Resource: !Sub ${Ledger.Arn}/*
+            Condition:
+              "Null": { s3:if-none-match: "true" }
+              Bool: { s3:ObjectCreationOperation: "true" }
+          - Sid: NeverDelete
+            Effect: Deny
+            Principal: "*"
+            Action: [s3:DeleteObject, s3:DeleteObjectVersion]
+            Resource: !Sub ${Ledger.Arn}/*
+          - Sid: OnlyEncryptedConnections
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource: [!GetAtt Ledger.Arn, !Sub "${Ledger.Arn}/*"]
+            Condition:
+              Bool: { aws:SecureTransport: "false" }
+
+  # ---- The worker: one queue, one function -------------------------------------------------------
+  Queue:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      # AWS advises six times the function's timeout.
+      VisibilityTimeout: 720
+      MessageRetentionPeriod: 1209600
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt FailedMessages.Arn
+        maxReceiveCount: 5
+
+  FailedMessages:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+
+  QueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref Queue]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: LogFileMessages
+            Effect: Allow
+            Principal: { Service: events.amazonaws.com }
+            Action: sqs:SendMessage
+            Resource: !GetAtt Queue.Arn
+            Condition:
+              ArnEquals: { aws:SourceArn: !GetAtt FileLanded.Arn }
+
+  Worker:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Judges each log file as it lands.
+      Runtime: provided.al2023
+      Handler: bootstrap
+      Architectures: [!Ref Architecture]
+      Code: { S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey }
+      MemorySize: !Ref MemorySize
+      Timeout: 120
+      Role: !GetAtt WorkerRole.Arn
+      LoggingConfig: { LogGroup: !Ref WorkerLogs }
+      Environment:
+        Variables:
+          GAUGE_LOGS: !Sub
+            - s3://${Bucket}
+            - Bucket: !If [CreateTrail, !Ref LogBucket, !Ref LogBucketName]
+          GAUGE_LEDGER: !Sub s3://${Ledger}
+          GAUGE_DEPLOYMENT: !Ref AWS::StackName
+
+  WorkerLogs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      RetentionInDays: !Ref LogRetentionDays
+
+  WorkerTrigger:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt Queue.Arn
+      FunctionName: !Ref Worker
+      BatchSize: 10
+      # Only the messages that failed go back to the queue.
+      FunctionResponseTypes: [ReportBatchItemFailures]
+      ScalingConfig: { MaximumConcurrency: !Ref MaxConcurrency }
+
+  WorkerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: worker
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadLogs
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub
+                  - arn:${AWS::Partition}:s3:::${Bucket}/*
+                  - Bucket: !If [CreateTrail, !Ref LogBucket, !Ref LogBucketName]
+              # Without s3:ListBucket, S3 answers 403 for a file that does not exist, and a
+              # missing log file could not be told from a permission problem.
+              - Sid: TellMissingFromForbidden
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource:
+                  - !Sub
+                    - arn:${AWS::Partition}:s3:::${Bucket}
+                    - Bucket: !If [CreateTrail, !Ref LogBucket, !Ref LogBucketName]
+                  - !GetAtt Ledger.Arn
+              - Sid: AddToTheLedger
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource: !Sub ${Ledger.Arn}/*
+              - Sid: TakeMessages
+                Effect: Allow
+                Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes]
+                Resource: !GetAtt Queue.Arn
+              - Sid: WriteLogs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt WorkerLogs.Arn
+              - !If
+                - LogsUseKms
+                - Sid: DecryptLogs
+                  Effect: Allow
+                  Action: kms:Decrypt
+                  Resource: !Ref LogKmsKeyArn
+                - !Ref AWS::NoValue
+
+  FileLanded:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: A log file or a digest landed in the log bucket.
+      EventPattern:
+        source: [aws.s3]
+        detail-type: [Object Created]
+        detail:
+          bucket:
+            name: [!If [CreateTrail, !Ref LogBucket, !Ref LogBucketName]]
+          object:
+            key: [{ suffix: .json.gz }]
+      Targets:
+        - Id: queue
+          Arn: !GetAtt Queue.Arn
+
+  # ---- Logs: only when no existing bucket is given -----------------------------------------------
+  LogBucket:
+    Type: AWS::S3::Bucket
+    Condition: CreateTrail
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration: { Status: Enabled }
+      NotificationConfiguration:
+        EventBridgeConfiguration: { EventBridgeEnabled: true }
+
+  LogBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Condition: CreateTrail
+    Properties:
+      Bucket: !Ref LogBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: TrailChecksTheBucket
+            Effect: Allow
+            Principal: { Service: cloudtrail.amazonaws.com }
+            Action: s3:GetBucketAcl
+            Resource: !GetAtt LogBucket.Arn
+            Condition:
+              StringEquals: { aws:SourceArn: !Sub "arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/${AWS::StackName}" }
+          - Sid: TrailWritesLogs
+            Effect: Allow
+            Principal: { Service: cloudtrail.amazonaws.com }
+            Action: s3:PutObject
+            Resource: !Sub ${LogBucket.Arn}/AWSLogs/${AWS::AccountId}/*
+            Condition:
+              StringEquals:
+                s3:x-amz-acl: bucket-owner-full-control
+                aws:SourceArn: !Sub arn:${AWS::Partition}:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/${AWS::StackName}
+          - Sid: OnlyEncryptedConnections
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource: [!GetAtt LogBucket.Arn, !Sub "${LogBucket.Arn}/*"]
+            Condition:
+              Bool: { aws:SecureTransport: "false" }
+
+  Trail:
+    Type: AWS::CloudTrail::Trail
+    Condition: CreateTrail
+    DependsOn: LogBucketPolicy
+    Properties:
+      TrailName: !Ref AWS::StackName
+      S3BucketName: !Ref LogBucket
+      IsLogging: true
+      IsMultiRegionTrail: true
+      IncludeGlobalServiceEvents: true
+      # Writes the hourly digests that say which files were sent.
+      EnableLogFileValidation: true
+
+  # ---- Messages ----------------------------------------------------------------------------------
+  Alerts:
+    Type: AWS::SNS::Topic
+    Properties:
+      Subscription: !If
+        - SendEmail
+        - [{ Protocol: email, Endpoint: !Ref AlertEmail }]
+        - !Ref AWS::NoValue
+
+  AlertsPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref Alerts]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AlertMessages
+            Effect: Allow
+            Principal: { Service: events.amazonaws.com }
+            Action: sns:Publish
+            Resource: !Ref Alerts
+            Condition:
+              ArnEquals: { aws:SourceArn: !GetAtt AlertWritten.Arn }
+          - Sid: AlarmMessages
+            Effect: Allow
+            Principal: { Service: cloudwatch.amazonaws.com }
+            Action: sns:Publish
+            Resource: !Ref Alerts
+            Condition:
+              StringEquals: { aws:SourceAccount: !Ref AWS::AccountId }
+
+  AlertWritten:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: A rule fired. The object's name holds the rule and the day.
+      EventPattern:
+        source: [aws.s3]
+        detail-type: [Object Created]
+        detail:
+          bucket:
+            name: [!Ref Ledger]
+          object:
+            key: [{ prefix: alerts/ }]
+      Targets:
+        - Id: topic
+          Arn: !Ref Alerts
+          InputTransformer:
+            InputPathsMap: { bucket: $.detail.bucket.name, key: $.detail.object.key }
+            InputTemplate: '"Streamgauge alert. Read it at s3://<bucket>/<key>"'
+
+  EventsHeldAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Some rules could not judge some events, because a field is missing. Run `gauge ask` to see which.
+      Namespace: Streamgauge
+      MetricName: EventsHeld
+      Dimensions: [{ Name: Deployment, Value: !Ref AWS::StackName }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+
+  FilesMissingAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: CloudTrail says it sent files that are not in the bucket.
+      Namespace: Streamgauge
+      MetricName: FilesMissing
+      Dimensions: [{ Name: Deployment, Value: !Ref AWS::StackName }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+
+  FilesUnreadableAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: A log file arrived that could not be read.
+      Namespace: Streamgauge
+      MetricName: FilesUnreadable
+      Dimensions: [{ Name: Deployment, Value: !Ref AWS::StackName }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+
+  SilenceAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: No digest for three hours. CloudTrail sends one every hour even when nothing happens, so something is broken.
+      Namespace: Streamgauge
+      MetricName: DeliveryListsRead
+      Dimensions: [{ Name: Deployment, Value: !Ref AWS::StackName }]
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 3
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      # No numbers at all is the very thing to worry about.
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Alerts]
+
+  FailedMessagesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The worker gave up on a message after five tries. The file it names has not been judged.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{ Name: QueueName, Value: !GetAtt FailedMessages.QueueName }]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+
+  # ---- For people and agents who ask questions ---------------------------------------------------
+  Reader:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Read the ledger, and nothing else. Enough for `gauge ask`.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: s3:GetObject
+            Resource: !Sub ${Ledger.Arn}/*
+          - Effect: Allow
+            Action: s3:ListBucket
+            Resource: !GetAtt Ledger.Arn
+
+Outputs:
+  LedgerUrl:
+    Description: Pass this to `gauge --ledger`.
+    Value: !Sub s3://${Ledger}
+  LogsUrl:
+    Description: Pass this to `gauge --logs`.
+    Value: !Sub
+      - s3://${Bucket}
+      - Bucket: !If [CreateTrail, !Ref LogBucket, !Ref LogBucketName]
+  WorkerName:
+    Description: The Lambda function.
+    Value: !Ref Worker
+  QueueUrl:
+    Description: Messages about new files.
+    Value: !Ref Queue
+  FailedMessagesUrl:
+    Description: Messages the worker gave up on.
+    Value: !Ref FailedMessages
+  AlertsTopicArn:
+    Description: Subscribe your chat or pager here.
+    Value: !Ref Alerts
+  ReaderPolicyArn:
+    Description: Attach this to the role of a person or agent who only asks questions.
+    Value: !Ref Reader

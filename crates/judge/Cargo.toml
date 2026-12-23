@@ -1,0 +1,20 @@
+[package]
+name = "streamgauge-judge"
+description = "Judges security log events against Sigma rules with three answers: yes, no or unknown."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "judge"
+
+[dependencies]
+regex.workspace = true
+serde.workspace = true
+serde-saphyr.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

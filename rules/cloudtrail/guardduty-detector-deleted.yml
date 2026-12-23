@@ -1,0 +1,21 @@
+title: GuardDuty detector deleted or disabled
+id: 7d1d3c55-0a9e-4e0c-b0a4-9d8b5c3f1e66
+status: test
+description: Someone turned off GuardDuty in an account.
+level: high
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  source:
+    eventSource: guardduty.amazonaws.com
+  deleted:
+    eventName: DeleteDetector
+  disabled:
+    eventName: UpdateDetector
+    requestParameters.enable: false
+  worked:
+    errorCode: null
+  condition: source and (deleted or disabled) and worked
+falsepositives:
+  - Closing an AWS account

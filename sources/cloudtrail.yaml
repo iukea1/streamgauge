@@ -1,0 +1,31 @@
+# How CloudTrail lays out its files and names its fields.
+name: cloudtrail
+
+# Rules are used when their `logsource` has this product and service.
+product: aws
+service: cloudtrail
+
+# A log file has this in its path. Each file holds one list, called "Records".
+files: /CloudTrail/
+records: Records
+
+fields:
+  kind: eventName              # what happened
+  service: eventSource         # which AWS service wrote it
+  time: eventTime
+  id: eventID
+  actor: userIdentity.arn
+  address: sourceIPAddress
+
+# Other spellings of a field. If the source starts calling `userAgent` something else, repair it
+# here and run `gauge rejudge`:
+#
+#   also_called:
+#     userAgent: [user_agent]
+also_called: {}
+
+# CloudTrail's hourly digest names every log file it delivered.
+delivery_list:
+  format: cloudtrail-digest
+  files: /CloudTrail-Digest/
+  allow_minutes: 30            # how long after an event its file may still arrive

@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "streamgauge.commit/1",
+  "description": "What one judging of one log file found. The highest attempt is the current truth about the file.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "source", "file", "attempt", "judged_at", "versions", "receipts", "alerts", "held", "prev", "hash"],
+  "properties": {
+    "format": { "const": "streamgauge.commit/1" },
+    "source": { "description": "Name of the file in sources/ that describes the log.", "type": "string" },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "sha256", "events", "first", "last"],
+      "properties": {
+        "key": { "description": "Path of the log file in its bucket or folder.", "type": "string" },
+        "sha256": { "description": "Of the content after gzip is undone. Of the raw bytes if the file is unreadable.", "$ref": "#/$defs/sha256" },
+        "events": { "type": "integer", "minimum": 0 },
+        "first": { "description": "Time of the earliest event.", "$ref": "#/$defs/time" },
+        "last": { "description": "Time of the latest event.", "$ref": "#/$defs/time" }
+      }
+    },
+    "attempt": { "description": "0 for the first judging. Each later one adds 1.", "type": "integer", "minimum": 0 },
+    "judged_at": { "type": "string", "format": "date-time" },
+    "versions": {
+      "description": "Short hashes of the inputs that decided the answers.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rules", "source", "expect"],
+      "properties": {
+        "rules": { "description": "Names an object below rulesets/.", "$ref": "#/$defs/short" },
+        "source": { "$ref": "#/$defs/short" },
+        "expect": { "$ref": "#/$defs/short" }
+      }
+    },
+    "unreadable": { "description": "Why the file could not be read. Every rule is then blind on it.", "type": "string" },
+    "receipts": {
+      "description": "Rules that fired or could not judge something. Every other rule in the ruleset judged all the events and found nothing.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["rule", "state", "yes", "unknown"],
+        "properties": {
+          "rule": { "type": "string" },
+          "state": { "enum": ["fired", "blind"] },
+          "yes": { "type": "integer", "minimum": 0 },
+          "unknown": { "type": "integer", "minimum": 0 },
+          "why": { "description": "What was missing, and on how many events.", "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 } }
+        }
+      }
+    },
+    "alerts": { "type": "array", "items": { "$ref": "#/$defs/alert" } },
+    "held": {
+      "description": "Events that some rules could not judge.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["record", "event_time", "rules", "missing"],
+        "properties": {
+          "record": { "description": "The record's place in the file, from zero.", "type": "integer", "minimum": 0 },
+          "event_time": { "$ref": "#/$defs/time" },
+          "rules": { "description": "The rules that are waiting. Empty means every rule, because the record could not be read.", "type": "array", "items": { "type": "string" } },
+          "missing": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "prev": { "description": "The hash of the attempt before this one. All zeros for attempt 0.", "$ref": "#/$defs/sha256" },
+    "hash": { "description": "SHA-256 of this record as compact JSON, in this order of keys, with hash set to an empty text.", "$ref": "#/$defs/sha256" }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "short": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+    "time": { "type": ["string", "null"], "format": "date-time" },
+    "alert": {
+      "description": "Also written as its own object below alerts/.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "rule", "title", "level", "event_time", "event_id", "event_kind", "event_service", "actor", "address", "file", "record", "late"],
+      "properties": {
+        "id": { "description": "From the rule and the event's own ID, so one event is one alert.", "$ref": "#/$defs/short" },
+        "rule": { "type": "string" },
+        "title": { "type": "string" },
+        "level": { "type": "string" },
+        "event_time": { "$ref": "#/$defs/time" },
+        "event_id": { "type": ["string", "null"] },
+        "event_kind": { "type": ["string", "null"] },
+        "event_service": { "type": ["string", "null"] },
+        "actor": { "description": "For an assumed role, the last part is chosen by the caller.", "type": ["string", "null"] },
+        "address": { "type": ["string", "null"] },
+        "file": { "type": "string" },
+        "record": { "type": "integer", "minimum": 0 },
+        "late": { "description": "True when the event was held first and only judged after a repair.", "type": "boolean" }
+      }
+    }
+  }
+}

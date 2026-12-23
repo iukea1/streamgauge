@@ -1,0 +1,19 @@
+title: Console login without MFA
+id: 9f4a9bb9-1c39-4b57-a0a2-5b2c7a5d6e24
+status: test
+description: An IAM user or the root user signed in to the console with a password alone.
+level: medium
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  login:
+    eventSource: signin.amazonaws.com
+    eventName: ConsoleLogin
+    responseElements.ConsoleLogin: Success
+    additionalEventData.MFAUsed: 'No'
+  single_sign_on:
+    userIdentity.type: AssumedRole
+  condition: login and not single_sign_on
+falsepositives:
+  - A new account before MFA has been set up

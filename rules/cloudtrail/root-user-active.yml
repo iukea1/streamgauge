@@ -1,0 +1,16 @@
+title: Root user made a call
+id: 3e6f1f0d-90c4-4dc0-a7c5-1f1d6a2e8b95
+status: test
+description: The root user has no limits and should almost never be used.
+level: high
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  root:
+    userIdentity.type: Root
+  by_aws:
+    eventType: AwsServiceEvent
+  condition: root and not by_aws
+falsepositives:
+  - The few tasks that only the root user can do
