@@ -1,0 +1,9 @@
+/target
+/tools/compat/target
+/dist
+/gauge-demo
+.terraform/
+.terraform.lock.hcl
+*.tfstate*
+__pycache__/
+.venv/
